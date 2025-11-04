@@ -60,9 +60,9 @@ fn get_proc_address(display: &Arc<glutin::display::Display>, name: &str) -> *mut
 enum MpvThreadEvent {
     Redraw,
     MpvEvents,
+    Resize(NonZeroU32, NonZeroU32),
 }
 
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
@@ -73,6 +73,18 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let window = app.get_webview_window("main").unwrap();
+
+            let (event_tx, event_rx) = mpsc::channel::<MpvThreadEvent>();
+            let resize_tx = event_tx.clone();
+
+            window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Resized(size) => {
+                    if let Some((width, height)) = size.non_zero() {
+                        resize_tx.send(MpvThreadEvent::Resize(width, height)).ok();
+                    }
+                }
+                _ => {}
+            });
 
             thread::spawn(move || {
                 let raw_window_handle = window.window_handle().unwrap().as_raw();
@@ -152,10 +164,7 @@ pub fn run() {
                 )
                 .expect("Failed creating render context");
 
-                let (event_tx, event_rx) = mpsc::channel::<MpvThreadEvent>();
-
                 let redraw_tx = event_tx.clone();
-                let resize_tx = event_tx.clone();
 
                 render_context.set_update_callback(move || {
                     redraw_tx.send(MpvThreadEvent::Redraw).ok();
@@ -165,27 +174,25 @@ pub fn run() {
                     event_tx.send(MpvThreadEvent::MpvEvents).ok();
                 });
 
-                window.on_window_event(move |event| match event {
-                    tauri::WindowEvent::Resized(_) => {
-                        resize_tx.send(MpvThreadEvent::Redraw).ok();
-                    }
-                    _ => {}
-                });
-
                 let video_path = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
                 mpv.command("loadfile", &[video_path, "replace"]).unwrap();
 
                 for event in event_rx {
                     match event {
+                        MpvThreadEvent::Resize(width, height) => {
+                          surface.resize(&current_context, width, height);
+                        }
                         MpvThreadEvent::Redraw => {
                             let size = window.inner_size().unwrap();
-                            // println!("Redrawing frame at size: {}x{}", size.width, size.height);
+                            let width = size.width as i32;
+                            let height = size.height as i32;
+                            // println!("Redrawing frame at size: {}x{}", width, height);
 
                             render_context
                                 .render::<Arc<glutin::display::Display>>(
                                     0,
-                                    size.width as _,
-                                    size.height as _,
+                                    width,
+                                    height,
                                     true,
                                 )
                                 .expect("Failed to draw video frame");
